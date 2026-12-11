@@ -11,6 +11,7 @@ const navItems = [
   { key: 'dashboard', label: 'Dashboard' },
   { key: 'homeBanners', label: 'Home Banners' },
   { key: 'roomLinks', label: 'Room Links' },
+  { key: 'liveVoiceRooms', label: 'Live Voice Rooms' },
   { key: 'users', label: 'Users' },
   { key: 'hosts', label: 'Host Requests' },
   { key: 'agencies', label: 'Agencies' },
@@ -514,6 +515,78 @@ function RoomLinks({ request, apiBase }) {
       ) : (
         <EmptyState>Enter a live room id to resolve its app link and portal details.</EmptyState>
       )}
+    </Panel>
+  );
+}
+
+function LiveVoiceRooms({ request }) {
+  const loadSequence = React.useRef(0);
+  const [rooms, setRooms] = useState([]);
+  const [selectedId, setSelectedId] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const load = useCallback(async () => {
+    const sequence = ++loadSequence.current;
+    try {
+      const data = await request('/admin/voice-rooms');
+      if (sequence !== loadSequence.current) return;
+      setRooms(data.rooms || []);
+      setError('');
+    } catch (err) { if (sequence === loadSequence.current) setError(err.message); }
+  }, [request]);
+  useEffect(() => {
+    load();
+    const timer = setInterval(load, 10000);
+    return () => { clearInterval(timer); loadSequence.current += 1; };
+  }, [load]);
+  const selected = rooms.find(room => String(room.id) === selectedId);
+  const act = async (speaker, action) => {
+    if (!selected || busy) return;
+    if (action === 'remove' && !window.confirm(`Remove ${speaker.name} from the mic?`)) return;
+    setBusy(true);
+    loadSequence.current += 1;
+    setError('');
+    setNotice('');
+    try {
+      await request(`/admin/voice-rooms/${encodeURIComponent(selected.id)}/mic-action`, {
+        method: 'POST',
+        body: JSON.stringify({ action, userId: speaker.userId, slotIndex: speaker.slotIndex, numericUid: speaker.numericUid, liveSessionId: selected.liveSessionId }),
+      });
+      setNotice(action === 'mute' ? 'Mute requested. The user can unmute themselves.' : 'User removed from the mic.');
+      await load();
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  };
+  return (
+    <Panel error={error} onRefresh={load}>
+      {notice && <div className="noticeBox">{notice}</div>}
+      <table>
+        <thead><tr><th>Room</th><th>Host</th><th>Room ID</th><th>On mic</th><th /></tr></thead>
+        <tbody>{rooms.map(room => <tr key={room.id}>
+          <td>{room.title || 'Voice Room'}</td><td>{room.host?.name || 'Host'}</td><td>{room.id}</td><td>{room.speakers.length}</td>
+          <td><button type="button" onClick={() => { setSelectedId(String(room.id)); setNotice(''); }}>View mics</button></td>
+        </tr>)}</tbody>
+      </table>
+      {!rooms.length && <EmptyState>No live voice rooms.</EmptyState>}
+      {selectedId && !selected && <p className="muted">This room is no longer live.</p>}
+      {selected && <section>
+        <h3>{selected.title || 'Voice Room'} mic seats</h3>
+        <p className="muted">Mute requests stop current audio; users can unmute themselves.</p>
+        <table>
+          <thead><tr><th>Seat</th><th>User</th><th>Mic</th><th>Actions</th></tr></thead>
+          <tbody>{selected.speakers.map(speaker => {
+            const isHost = String(speaker.userId) === String(selected.host?._id);
+            return <tr key={`${speaker.slotIndex}-${speaker.userId}`}>
+              <td>{Number(speaker.slotIndex) + 1}</td>
+              <td>{speaker.avatar && <img src={speaker.avatar} alt="" width="32" height="32" style={{ borderRadius: '50%', objectFit: 'cover', verticalAlign: 'middle', marginRight: 8 }} />}{speaker.name}<small>ID: {speaker.glixId || '-'}</small></td>
+              <td>{speaker.isMuted ? 'Muted' : 'On'}</td>
+              <td><div className="rowActions"><button type="button" disabled={busy || isHost || speaker.isMuted || !Number.isSafeInteger(speaker.numericUid) || speaker.numericUid <= 0} onClick={() => act(speaker, 'mute')}>Mute</button><button type="button" disabled={busy || isHost || !Number.isSafeInteger(speaker.numericUid) || speaker.numericUid <= 0} onClick={() => act(speaker, 'remove')}>Remove from mic</button></div></td>
+            </tr>;
+          })}</tbody>
+        </table>
+        {!selected.speakers.length && <EmptyState>No users on mic.</EmptyState>}
+      </section>}
     </Panel>
   );
 }
@@ -2058,6 +2131,7 @@ function App() {
     if (role !== 'super_admin') return <OfficialOnly setSession={setSession} />;
     if (active === 'homeBanners') return <HomeBanners request={request} />;
     if (active === 'roomLinks') return <RoomLinks request={request} apiBase={apiBase} />;
+    if (active === 'liveVoiceRooms') return <LiveVoiceRooms request={request} />;
     if (active === 'users') return <Users request={request} />;
     if (active === 'hosts') return <Requests request={request} type="hosts" />;
     if (active === 'agencies') return <Agencies request={request} />;
