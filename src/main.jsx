@@ -610,6 +610,8 @@ function Users({ request }) {
   const [users, setUsers] = useState([]);
   const [storeFrames, setStoreFrames] = useState([]);
   const [storeEntries, setStoreEntries] = useState([]);
+  const [storeBadges, setStoreBadges] = useState([]);
+  const [badgeSaving, setBadgeSaving] = useState(false);
   const [entrySaving, setEntrySaving] = useState(false);
   const [meta, setMeta] = useState({ page: 1, pages: 1, total: 0 });
   const [filters, setFilters] = useState({ search: '', role: 'all', accountStatus: 'all' });
@@ -638,6 +640,7 @@ function Users({ request }) {
         if (!active) return;
         setStoreFrames((data.items || []).filter(item => item.type === 'frame' && item.isActive !== false));
         setStoreEntries((data.items || []).filter(item => item.type === 'entryVideo' && item.isActive !== false));
+        setStoreBadges((data.items || []).filter(item => item.type === 'vip' && item.isActive !== false && (item.badgeUrl || item.imageUrl)));
       })
       .catch(err => {
         if (active) setError(err.message);
@@ -694,6 +697,21 @@ function Users({ request }) {
     }
   };
 
+  const assignUserBadge = async (badgeItemId, durationDays) => {
+    const userId = editing._id;
+    setBadgeSaving(true);
+    setError('');
+    try {
+      const data = await request(`/admin/users/${userId}/official-badge`, {
+        method: 'PATCH', body: JSON.stringify({ badgeItemId: badgeItemId || null, durationDays }),
+      });
+      setUsers(prev => prev.map(user => user._id === userId ? { ...user, officialBadge: data.officialBadge } : user));
+      setEditing(prev => prev?._id === userId ? { ...prev, officialBadge: data.officialBadge } : prev);
+      return data;
+    } catch (err) { setError(err.message); throw err; }
+    finally { setBadgeSaving(false); }
+  };
+
   return (
     <Panel error={error} onRefresh={() => load(meta.page)}>
       <div className="filters">
@@ -735,6 +753,9 @@ function Users({ request }) {
           entries={storeEntries}
           entrySaving={entrySaving}
           onAssignEntry={assignUserEntry}
+          badges={storeBadges}
+          badgeSaving={badgeSaving}
+          onAssignBadge={assignUserBadge}
           onClose={() => setEditing(null)}
           onSave={saveUser}
         />
@@ -747,7 +768,24 @@ const getStoreFramePreview = (item) => (
   item?.frameUrl || item?.equipValue || item?.imageUrl || item?.previewUrl || item?.assetKey || ''
 );
 
-function UserModal({ user, frames, frameSaving, onAssignFrame, entries, entrySaving, onAssignEntry, onClose, onSave }) {
+function UserModal({ user, frames, frameSaving, onAssignFrame, entries, entrySaving, onAssignEntry, badges, badgeSaving, onAssignBadge, onClose, onSave }) {
+  const [selectedBadgeId, setSelectedBadgeId] = useState(() => badges.find(item => item.itemKey === user.officialBadge?.itemKey)?._id || '');
+  const [badgeDuration, setBadgeDuration] = useState('30');
+  const [badgeMessage, setBadgeMessage] = useState('');
+  useEffect(() => {
+    setSelectedBadgeId(badges.find(item => item.itemKey === user.officialBadge?.itemKey)?._id || '');
+  }, [badges, user.officialBadge]);
+  const applySelectedBadge = async () => {
+    if (selectedBadgeId && (!Number.isInteger(Number(badgeDuration)) || Number(badgeDuration) < 1 || Number(badgeDuration) > 3650)) {
+      setBadgeMessage('Enter a duration between 1 and 3650 days.');
+      return;
+    }
+    setBadgeMessage('');
+    try {
+      await onAssignBadge(selectedBadgeId || null, Number(badgeDuration));
+      setBadgeMessage(selectedBadgeId ? 'Badge applied.' : 'Badge removed.');
+    } catch { setBadgeMessage(''); }
+  };
   const entryUrl = item => item?.equipValue || item?.previewUrl || item?.imageUrl || '';
   const [selectedEntryId, setSelectedEntryId] = useState(() => entries.find(item => entryUrl(item) === user.entryVideoUrl)?._id || '');
   const [entryMessage, setEntryMessage] = useState('');
@@ -866,6 +904,24 @@ function UserModal({ user, frames, frameSaving, onAssignFrame, entries, entrySav
             ))}
           </div>
           {!entries.length && <span className="muted">No active entry items are available in the Store.</span>}
+        </section>
+        <section className="userFramePicker">
+          <div className="userFramePickerHeader">
+            <div><strong>Official badge</strong><small>Assign a badge independently of VIP membership.</small></div>
+            <div className="rowActions">
+              {badgeMessage && <span className="frameAppliedMessage">{badgeMessage}</span>}
+              <button type="button" className="primary" disabled={badgeSaving} onClick={applySelectedBadge}>{badgeSaving ? 'Applying...' : 'Apply badge'}</button>
+            </div>
+          </div>
+          {user.officialBadge?.imageUrl && <small>Current expiry: {niceDate(user.officialBadge.expiresAt)}</small>}
+          <label>Duration in days<input type="number" min="1" max="3650" step="1" value={badgeDuration} onChange={(e) => setBadgeDuration(e.target.value)} /></label>
+          <div className="userFrameGrid">
+            <button type="button" className={`userFrameOption userFrameNone ${selectedBadgeId === '' ? 'selected' : ''}`} onClick={() => setSelectedBadgeId('')}><span>No badge</span></button>
+            {badges.map(badge => <button type="button" key={badge._id} className={`userFrameOption ${selectedBadgeId === badge._id ? 'selected' : ''}`} onClick={() => setSelectedBadgeId(badge._id)} title={badge.name}>
+              <img src={badge.badgeUrl || badge.imageUrl} alt="" /><small>{badge.name}</small>
+            </button>)}
+          </div>
+          {!badges.length && <span className="muted">No active VIP badge images are available in the Store.</span>}
         </section>
         <label>Official note<textarea value={form.adminNote} onChange={(e) => set('adminNote', e.target.value)} /></label>
         <div className="modalActions"><button type="button" onClick={onClose}>Cancel</button><button className="primary">Save</button></div>
@@ -1890,14 +1946,17 @@ function SellerBalances({ request }) {
   return (
     <Panel error={error} onRefresh={load}>
       {notice && <div className="successBox">{notice}</div>}
+      <p className="muted">Sales periods use Pakistan time; weeks start on Monday.</p>
       <table>
-        <thead><tr><th>Seller</th><th>Status</th><th>Available Balance</th><th>Total Sold</th><th>Contact</th><th /></tr></thead>
+        <thead><tr><th>Seller</th><th>Status</th><th>Available Balance</th><th>This Week</th><th>This Month</th><th>Total Sold</th><th>Contact</th><th /></tr></thead>
         <tbody>
           {sellers.map(seller => (
             <tr key={seller._id}>
               <td><strong>{seller.name}</strong><small>{seller.email}<br />{seller.glixId || shortId(seller._id)}</small></td>
               <td><StatusBadge value={seller.coinSellerStatus} /></td>
               <td>{money(seller.sellerBalance)}</td>
+              <td>{seller.soldThisWeek == null ? '-' : money(seller.soldThisWeek)}</td>
+              <td>{seller.soldThisMonth == null ? '-' : money(seller.soldThisMonth)}</td>
               <td>{money(seller.sellerTotalSold)}</td>
               <td>{seller.coinSellerRegistration?.phoneNumber || '-'}<small>{seller.coinSellerRegistration?.paymentMethod || ''}</small></td>
               <td>
