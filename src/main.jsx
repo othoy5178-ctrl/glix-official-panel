@@ -432,6 +432,7 @@ function RoomLinks({ request, apiBase }) {
   const [room, setRoom] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [pinBusy, setPinBusy] = useState(false);
 
   const safeRoomId = roomId.trim();
   const encodedRoomId = encodeURIComponent(room?.canonicalRoomId || safeRoomId);
@@ -458,6 +459,23 @@ function RoomLinks({ request, apiBase }) {
     }
   }, [request, safeRoomId]);
 
+  const togglePin = async () => {
+    if (!room?.canonicalRoomId) return;
+    setPinBusy(true);
+    setError('');
+    try {
+      const data = await request(`/admin/rooms/${encodeURIComponent(room.canonicalRoomId)}/pin`, {
+        method: 'PATCH',
+        body: JSON.stringify({ pinned: room.isPinned !== true }),
+      });
+      setRoom(data);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setPinBusy(false);
+    }
+  };
+
   useEffect(() => {
     if (safeRoomId) load();
   }, [load, safeRoomId]);
@@ -478,6 +496,7 @@ function RoomLinks({ request, apiBase }) {
             <h3>{room.title || 'Glix Live Room'}</h3>
             <div className="requestMeta">
               <span>Status: <StatusBadge value={room.isLive ? 'active' : 'ended'} /></span>
+              <span>Position: {room.isPinned ? 'Pinned to top' : 'Normal'}</span>
               <span>Host ID: {room.hostId || '-'}</span>
               <span>Room ID: {room.roomId || '-'}</span>
               <span>Database ID: {room.dbRoomId || '-'}</span>
@@ -485,6 +504,9 @@ function RoomLinks({ request, apiBase }) {
           </div>
           <div className="roomLinkActions">
             <button className="primary" disabled={!room.isLive} onClick={() => window.open(appRoomUrl, '_self')}>Open App</button>
+            <button onClick={togglePin} disabled={pinBusy}>
+              {pinBusy ? 'Saving...' : room.isPinned ? 'Remove Pin' : 'Pin to Top'}
+            </button>
             <button onClick={() => window.open(publicRoomUrl, '_blank', 'noopener,noreferrer')}>Public Link</button>
             <button onClick={() => navigator.clipboard?.writeText(publicRoomUrl)}>Copy Link</button>
           </div>
@@ -514,6 +536,8 @@ function Panel({ error, onRefresh, children, actions = null }) {
 function Users({ request }) {
   const [users, setUsers] = useState([]);
   const [storeFrames, setStoreFrames] = useState([]);
+  const [storeEntries, setStoreEntries] = useState([]);
+  const [entrySaving, setEntrySaving] = useState(false);
   const [meta, setMeta] = useState({ page: 1, pages: 1, total: 0 });
   const [filters, setFilters] = useState({ search: '', role: 'all', accountStatus: 'all' });
   const [editing, setEditing] = useState(null);
@@ -540,6 +564,7 @@ function Users({ request }) {
       .then(data => {
         if (!active) return;
         setStoreFrames((data.items || []).filter(item => item.type === 'frame' && item.isActive !== false));
+        setStoreEntries((data.items || []).filter(item => item.type === 'entryVideo' && item.isActive !== false));
       })
       .catch(err => {
         if (active) setError(err.message);
@@ -572,6 +597,27 @@ function Users({ request }) {
       throw err;
     } finally {
       setFrameSaving(false);
+    }
+  };
+
+  const assignUserEntry = async (entryItemId) => {
+    const userId = editing._id;
+    setEntrySaving(true);
+    setError('');
+    try {
+      const data = await request(`/admin/users/${userId}/equipped-entry`, {
+        method: 'PATCH',
+        body: JSON.stringify({ entryItemId: entryItemId || null }),
+      });
+      const entryVideoUrl = data.user?.entryVideoUrl || '';
+      setUsers(prev => prev.map(user => user._id === userId ? { ...user, entryVideoUrl } : user));
+      setEditing(prev => prev?._id === userId ? { ...prev, entryVideoUrl } : prev);
+      return data;
+    } catch (err) {
+      setError(err.message);
+      throw err;
+    } finally {
+      setEntrySaving(false);
     }
   };
 
@@ -613,6 +659,9 @@ function Users({ request }) {
           frames={storeFrames}
           frameSaving={frameSaving}
           onAssignFrame={assignUserFrame}
+          entries={storeEntries}
+          entrySaving={entrySaving}
+          onAssignEntry={assignUserEntry}
           onClose={() => setEditing(null)}
           onSave={saveUser}
         />
@@ -625,7 +674,10 @@ const getStoreFramePreview = (item) => (
   item?.frameUrl || item?.equipValue || item?.imageUrl || item?.previewUrl || item?.assetKey || ''
 );
 
-function UserModal({ user, frames, frameSaving, onAssignFrame, onClose, onSave }) {
+function UserModal({ user, frames, frameSaving, onAssignFrame, entries, entrySaving, onAssignEntry, onClose, onSave }) {
+  const entryUrl = item => item?.equipValue || item?.previewUrl || item?.imageUrl || '';
+  const [selectedEntryId, setSelectedEntryId] = useState(() => entries.find(item => entryUrl(item) === user.entryVideoUrl)?._id || '');
+  const [entryMessage, setEntryMessage] = useState('');
   const currentFrameItem = frames.find(item => getStoreFramePreview(item) === user.frameUrl);
   const [selectedFrameId, setSelectedFrameId] = useState(currentFrameItem?._id || '');
   const [frameMessage, setFrameMessage] = useState('');
@@ -640,6 +692,18 @@ function UserModal({ user, frames, frameSaving, onAssignFrame, onClose, onSave }
     adminNote: user.adminNote || '',
   });
   const set = (key, value) => setForm(prev => ({ ...prev, [key]: value }));
+  useEffect(() => {
+    setSelectedEntryId(entries.find(item => entryUrl(item) === user.entryVideoUrl)?._id || '');
+  }, [entries, user.entryVideoUrl]);
+  const applySelectedEntry = async () => {
+    setEntryMessage('');
+    try {
+      await onAssignEntry(selectedEntryId || null);
+      setEntryMessage(selectedEntryId ? 'Entry applied.' : 'Entry removed.');
+    } catch {
+      setEntryMessage('');
+    }
+  };
   useEffect(() => {
     const matchedFrame = frames.find(item => getStoreFramePreview(item) === user.frameUrl);
     setSelectedFrameId(matchedFrame?._id || '');
@@ -708,6 +772,27 @@ function UserModal({ user, frames, frameSaving, onAssignFrame, onClose, onSave }
             })}
           </div>
           {!frames.length && <span className="muted">No active frame items are available in the Store.</span>}
+        </section>
+        <section className="userFramePicker">
+          <div className="userFramePickerHeader">
+            <div><strong>Entry video</strong><small>Select an active entry from the Store.</small></div>
+            <div className="rowActions">
+              {entryMessage && <span className="frameAppliedMessage">{entryMessage}</span>}
+              <button type="button" className="primary" disabled={entrySaving} onClick={applySelectedEntry}>
+                {entrySaving ? 'Applying...' : 'Apply entry'}
+              </button>
+            </div>
+          </div>
+          <div className="userFrameGrid">
+            <button type="button" className={`userFrameOption userFrameNone ${selectedEntryId === '' ? 'selected' : ''}`} onClick={() => setSelectedEntryId('')}><span>No entry</span></button>
+            {entries.map(entry => (
+              <button type="button" key={entry._id} className={`userFrameOption ${selectedEntryId === entry._id ? 'selected' : ''}`} onClick={() => setSelectedEntryId(entry._id)} title={entry.name}>
+                {/^https?:\/\//i.test(entry.imageUrl || '') ? <img src={entry.imageUrl} alt="" /> : <span>Entry</span>}
+                <small>{entry.name}</small>
+              </button>
+            ))}
+          </div>
+          {!entries.length && <span className="muted">No active entry items are available in the Store.</span>}
         </section>
         <label>Official note<textarea value={form.adminNote} onChange={(e) => set('adminNote', e.target.value)} /></label>
         <div className="modalActions"><button type="button" onClick={onClose}>Cancel</button><button className="primary">Save</button></div>
